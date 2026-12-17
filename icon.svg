@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+  <title>Siemens TIA Portal automation</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#132238"/>
+      <stop offset="1" stop-color="#0a1320"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#23d5ab"/>
+      <stop offset="1" stop-color="#39d9ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#2c4867" stroke-width="1"/>
+  <g fill="none" stroke="url(#accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 13v19M52 13v19"/>
+    <path d="M12 20h9M28 20h24M12 26h11M29 26h23"/>
+    <circle cx="26" cy="18.5" r="4.2"/>
+    <path d="M26 22.7V26"/>
+  </g>
+  <circle cx="26" cy="20" r="1.4" fill="#0a1320"/>
+  <g fill="none" stroke="#ff9f43" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="34" y="36" width="19" height="15" rx="3"/>
+    <path d="M39 42h9M39 46h5"/>
+    <path d="M20 43.5h7M23.5 40v7"/>
+  </g>
+  <path d="M12 39h7l2-3v15l-2-3h-7" fill="none" stroke="#7c91aa" stroke-width="1.8" stroke-linejoin="round"/>
+</svg>

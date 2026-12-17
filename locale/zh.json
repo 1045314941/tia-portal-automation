@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "西门子 TIA Portal 自动化",
+    "description": "通过官方 Openness 接口读取并修改博途 V20 的 LAD 梯形图与 HMI 画面，保存到项目副本；PLC 和 Classic HMI 修改自动编译并回滚新增错误，支持 WinCC Unified 属性与文本编辑。",
+    "detail": "docs/DETAIL.md"
+  }
+}
