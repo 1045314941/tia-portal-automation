@@ -19,9 +19,10 @@ function requireString(args, key) {
 function ladderPayload(args) {
   const payload = { action: 'ladder', op: args.action, block: requireString(args, 'block') };
   if (typeof args.plc === 'string' && args.plc.trim()) payload.plc = args.plc.trim();
-  for (const key of ['uid', 'old', 'new', 'value', 'constantType', 'operand', 'scope']) {
+  for (const key of ['uid', 'old', 'new', 'value', 'constantType', 'operand', 'scope', 'outputPath', 'xmlFile', 'callee']) {
     if (args[key] !== undefined) payload[key] = args[key];
   }
+  if (Array.isArray(args.bindings)) payload.bindings = args.bindings;
   if (args.network !== undefined) payload.network = args.network;
   if (args.negated !== undefined) payload.negated = args.negated;
   return payload;
@@ -36,6 +37,16 @@ function hmiPayload(args) {
   return payload;
 }
 
+function sclPayload(args) {
+  const payload = { action: 'scl', op: 'import' };
+  if (typeof args.plc === 'string' && args.plc.trim()) payload.plc = args.plc.trim();
+  for (const key of ['code', 'sourceFile', 'sourceName']) {
+    if (typeof args[key] === 'string' && args[key] !== '') payload[key] = args[key];
+  }
+  if (Array.isArray(args.replace)) payload.replace = args.replace;
+  return payload;
+}
+
 export function apply(ctx, config = {}) {
   const client = createBridgeClient({
     port: config.port ?? 47625,
@@ -44,11 +55,11 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(defineTool({
     name: 'tia_project',
-    description: '操作本机 Siemens TIA Portal V20 项目，通过官方 Openness API 读写。本工具按需启动仅监听 127.0.0.1 的本地桥。action=status 查看连接/项目状态；open 用 path 打开工程并返回 PLC、LAD/数据块清单与 HMI 画面清单（首次连接可能需要数十秒）；overview 重新读取当前工程概览；compile 编译指定 PLC（可传 plc，可省略），返回错误/警告；save 将当前修改保存到磁盘；close 关闭工程（默认 save=false 丢弃未保存修改，save=true 先保存）。请只在项目副本上练习：打开时 TIA 无界面运行并占用该副本。修改流程是 open → 读取 → 修改 → save。',
+    description: '操作本机 Siemens TIA Portal V20 项目，通过官方 Openness API 读写。本工具按需启动仅监听 127.0.0.1 的本地桥。action=status 查看连接/项目状态；open 用 path 打开工程并返回 PLC、LAD/数据块清单与 HMI 画面清单（首次连接可能需要数十秒）；overview 重新读取当前工程概览；compile 编译指定 PLC（可传 plc，可省略），返回递归诊断和错误/警告数量；save 将当前修改保存到磁盘；close 关闭工程（默认 save=false 丢弃未保存修改，save=true 先保存）；import_scl 用一份 SCL 源文件一步创建/替换 FC、FB 或全局 DB（可选 code 或 sourceFile、sourceName、replace），自动备份、生成、编译并在失败或新增编译错误时回滚。import_scl 不创建或替换 OB：Main 等主程序块保持用 tia_ladder（LAD），需要调用时可在 LAD 中调用新建 FC。请只在项目副本上练习：打开时 TIA 无界面运行并占用该副本。修改流程是 open → 读取/编写 → save。',
     parameters: {
       action: {
         type: 'string',
-        enum: ['status', 'open', 'overview', 'compile', 'save', 'close'],
+        enum: ['status', 'open', 'overview', 'compile', 'save', 'close', 'import_scl'],
         required: true,
         description: '要执行的项目操作。',
       },
@@ -64,6 +75,10 @@ export function apply(ctx, config = {}) {
         type: 'boolean',
         description: '仅 close 使用：true=保存后关闭；false 或不填=不保存并关闭。',
       },
+      code: { type: 'string', description: 'import_scl 的内联 SCL 完整源码，可含多个 FC/FB/全局 DB；优先于 sourceFile。' },
+      sourceFile: { type: 'string', description: 'import_scl 的 SCL 源码文件（UTF-8）；相对路径按桥数据目录解析，建议使用绝对路径。' },
+      sourceName: { type: 'string', description: 'import_scl 的临时外部源名称（仅 ASCII 字母数字下划线）；省略自动生成并在成功后清理。' },
+      replace: { type: 'array', items: { type: 'string' }, description: 'import_scl 要替换的 PLC 根层已有块名；源码必须声明同名块。脚本/操作调用时会先导出原块备份，失败或编译回归自动回滚。' },
     },
     output: jsonOutput,
     timeoutMs: 360000,
@@ -87,6 +102,13 @@ export function apply(ctx, config = {}) {
           return client.call({ action: 'save' }, { timeoutMs: 300000, signal });
         case 'close':
           return client.call({ action: 'close', save: args.save === true }, { timeoutMs: 180000, signal });
+        case 'import_scl': {
+          if ((typeof args.code !== 'string' || args.code.trim() === '') && (typeof args.sourceFile !== 'string' || args.sourceFile.trim() === '')) {
+            throw new Error('import_scl requires a non-empty code or sourceFile.');
+          }
+          if (args.replace !== undefined && !Array.isArray(args.replace)) throw new Error('replace must be an array of block names.');
+          return client.call(sclPayload(args), { timeoutMs: 330000, signal });
+        }
         default:
           throw new Error(`Unknown tia_project action: ${args.action}`);
       }
@@ -95,11 +117,11 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(defineTool({
     name: 'tia_ladder',
-    description: '读取或修改当前打开工程中的 LAD 梯形图程序。先用 action=inspect 查看 network（从 1 开始）及该网络内唯一的 uid；uid/index 只在所属网络内有效。支持：set_contact_negated / set_coil_negated（按 uid 设置 negated:true/false，即常开↔常闭）；set_operand（按 old 变量名或 uid 把操作数换成 new，新名须保持原层级/数组维度）；set_constant（按 uid 改常量 value，可同时给 constantType）；add_series_contact（在已有触点 uid 后串入一个普通触点）与 add_parallel_contact（并上一个普通触点），两者需要 operand 和可选 scope=GlobalVariable|LocalVariable、negated。每次修改会自动编译校验，如新增编译错误则重新导入原块回滚；成功后修改仍在内存里，必须调用 tia_project action=save 才落盘。仅支持 LAD 普通触点/线圈和上述操作，不创建空白网络、复杂图元或任意指令。',
+    description: '读取或修改当前打开工程中的 LAD 梯形图程序（OB 主程序块保持 LAD，不使用 SCL）。先用 action=inspect 查看 network（从 1 开始）及该网络内唯一的 uid；inspect 会返回调用指令的 calls（名、块类型、EN 连接及管脚）。action=add_call 用 callee + bindings 在下一个空网络自动插入一个原生梯形图 FC 调用（EN 接 powerrail；支持纯 Input/Output、Void 返回的 FC）；export 将当前块的完整原生 XML 导出，适合备份/分析；import 用 xmlFile 导入一个 LAD 块替换当前块（仅接受单个 LAD 块，自动备份、编译校验、失败回滚），可用于批量搭建其他图元。细粒度编辑：set_contact_negated / set_coil_negated；set_operand；set_constant；add_series_contact 与 add_parallel_contact。每次写入自动编译校验，如新增编译错误则回滚；成功后修改仍在内存里，必须调用 tia_project action=save 才落盘。普通触点和上述操作不创建空白网络或任意复杂指令；import 可用于所有 LAD 图元（需提供合法原生 XML）。',
     parameters: {
       action: {
         type: 'string',
-        enum: ['inspect', 'set_contact_negated', 'set_coil_negated', 'set_operand', 'set_constant', 'add_series_contact', 'add_parallel_contact'],
+        enum: ['inspect', 'export', 'import', 'add_call', 'set_contact_negated', 'set_coil_negated', 'set_operand', 'set_constant', 'add_series_contact', 'add_parallel_contact'],
         required: true,
         description: '梯形图操作；先 inspect 获取网络、uid、操作数与常量信息。',
       },
@@ -114,6 +136,22 @@ export function apply(ctx, config = {}) {
       constantType: { type: 'string', description: 'set_constant：可选的新常量类型（如 Int、DInt、Real、Bool、Word）。' },
       operand: { type: 'string', description: '添加触点时的新触点变量名；已有数组访问可复用其结构。' },
       scope: { type: 'string', enum: ['GlobalVariable', 'LocalVariable'], description: '添加触点的操作数范围，默认 GlobalVariable。' },
+      outputPath: { type: 'string', description: 'export 的可选输出 XML 路径；省略则写入桥数据目录 export 下并返回路径。' },
+      xmlFile: { type: 'string', description: 'import 的 LAD 原生 XML 文件（UTF-8，单顶层块，名称与 block 一致，语言必须为 LAD）；相对路径按桥数据目录解析。' },
+      callee: { type: 'string', description: 'add_call 要调用的已有 FC 名称或块组路径。该 FC 须具有 Void 返回值和标量 Input/Output 管脚。' },
+      bindings: {
+        type: 'array',
+        description: 'add_call 的管脚连接数组，必须覆盖该 FC 的全部 Input 和 Output 管脚，例如 [{"pin":"Enable","operand":"DB_ThreeColorLight.Enable"}]。operand 为现有变量符号；scope 可省略（默认 GlobalVariable）或设为 LocalVariable。',
+        items: {
+          type: 'object',
+          properties: {
+            pin: { type: 'string' },
+            operand: { type: 'string' },
+            scope: { type: 'string', enum: ['GlobalVariable', 'LocalVariable'] },
+          },
+          required: ['pin', 'operand'],
+        },
+      },
     },
     output: jsonOutput,
     timeoutMs: 360000,

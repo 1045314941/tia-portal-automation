@@ -1,6 +1,6 @@
 # 设计、实测与限制
 
-版本：0.1.0（DSH 本地 bundle）  
+版本：0.2.0（DSH 本地 bundle）  
 实现基础：TIA Portal V20 官方 Openness API，不向 TIA 进程注入代码，不伪造项目数据库。
 
 ## 架构
@@ -12,7 +12,7 @@ DSH 对话 / 模型
              └─ http://127.0.0.1:<port>/rpc（X-Dsh-Tia-Token）
                   └─ DshTiaBridge.exe（计划任务 S4U 高权限，位于带 Openness 组的登录会话）
                        ├─ 一个常驻 TiaPortal 实例，一次仅打开一个项目
-                       ├─ 导出 SimaticML / WinCC XML → 修改 XML → Import(Override) → 编译校验
+                       ├─ 导出 SimaticML / WinCC XML 或生成 SCL 外部源 → 结构修改/生成 → Import(Override) → 编译校验
                        └─ %LOCALAPPDATA%\DshTiaAutomation\{work,backups,export,logs}
 ```
 
@@ -34,8 +34,11 @@ DSH 对话 / 模型
 | `compile` | 可选 `plc` | 编译指定 PLC 软件，单 PLC 可省略；返回 state/errorCount/warningCount/errors/warnings |
 | `save` | — | 将当前内存修改写入磁盘 |
 | `close` | 可选 `save` 布尔 | 默认 `false`（不保存并关闭）；`true` 先保存。关闭不会结束桥或杀死 TIA 进程 |
+| `import_scl` | `code` 或 `sourceFile`，可选 `sourceName`、`replace` | 用一份完整 SCL 源创建/替换 FC、FB 或全局 DB；生成后编译，失败或新增错误会回滚；拒绝 OB |
 
 `open` 的路径必须是现有绝对 `.ap20` 文件；同一时刻只接受一个项目。
+
+`import_scl` 的 `code` 是内联 UTF-8 完整源；`sourceFile` 是 UTF-8 源文件（建议绝对路径）；`sourceName` 为临时源名，仅 ASCII 字母数字下划线，可省略。`replace` 是当前 PLC 根层块名数组，只有列入的同名块才允许被源码覆盖；覆盖前先导出原 XML 备份。无 `replace` 的已存在块返回 `SCL_BLOCK_EXISTS`。`ORGANIZATION_BLOCK` 声明的 OB 一律以 `SCL_OB_UNSUPPORTED` 拒绝；`Main` 等主程序须保持 LAD。生成失败、编译失败或有新增编译错误时删除新块或用备份重新导入，并将 `rolledBack:true`、`rollback`、诊断和新错误一起返回。
 
 ### `tia_ladder`
 
@@ -43,7 +46,10 @@ DSH 对话 / 模型
 
 | action | 主要参数 | 行为 |
 | --- | --- | --- |
-| `inspect` | `block`，可选 `network` | 列出可识别网络、图元类型、UId、操作数、常量及接线关系；指定 N 只返回该网络（1 起） |
+| `inspect` | `block`，可选 `network` | 列出可识别网络、图元类型、UId、操作数、常量及接线关系，并返回 `calls`（调用名、类型、en、每脚 section/type/connection）；指定 N 只返回该网络（1 起） |
+| `export` | `block`，可选 `outputPath` | 导出当前 LAD 块完整 SimaticML 原生 XML，返回路径与字节数；只读 |
+| `import` | `block`、`xmlFile` | 用单个 LAD 原生 XML 替换当前 LAD 块；校验单顶层块/块名/语言/FlgNet，备份后编译回归回滚 |
+| `add_call` | `block`、`callee`、`bindings` | 读取现有 FC 接口，在下一个空 CompileUnit 网络壳中创建新的原生 LAD 调用网络；EN 接 powerrail；编译/回滚 |
 | `set_contact_negated` | `uid`、`negated` | 在 Contact 的 `operand` 引脚下增加/移除 `<Negated/>`：`true` 常闭，`false` 常开 |
 | `set_coil_negated` | `uid`、`negated` | 对 Coil / SCoil / RCoil 等取反线圈设置同样标志 |
 | `set_operand` | `old` 或 `uid`，`new` | 修改原 Access 操作数引用的同层级变量名，保留数组索引结构；不改变量声明，允许全局/局部语法；必须唯一匹配或按 UId 定位 |
@@ -53,7 +59,11 @@ DSH 对话 / 模型
 
 `scope` 为 `GlobalVariable`（默认）或 `LocalVariable`。`uid`/`network` 的查找只在指定网络（若给了 `network`）或全块中唯一时成立；歧义会报错。导入后 TIA 会按自己的规则重排 UId，续作请重新 `inspect`，或使用本次返回的 `afterUid` / `newContactUid`。
 
-只接受 `FlgNet` 标准 LAD 网络中的已支持对象；不修改 SCL/STL/FBD，不新增网络、不创建变量、不生成任意指令；触点/线圈带分支时只做它文档化的增改。若修改前后存在原有错误，仅**新增错误**会使本次操作回滚。
+`add_call` 的 `bindings` 是 `{pin, operand, scope?}` 数组，必须恰好覆盖目标 FC 接口中的每个 `Input`/`Output` 管脚，`scope` 默认 `GlobalVariable`，可设 `LocalVariable`；不存在的管脚、重复或缺失绑定都在写 XML 前报错且不修改工程。当前只支持 `Void` 返回、标量 `Input`/`Output` 的 FC，`InOut` 非空、结构化/复合管脚或非 Void 返回返回明确的不支持错误。它只调用已有 FC，不创建 FC/DB/变量；EN 固定 `powerrail`；每次调用新增一个网络。若块中无空闲 `CompileUnit` 壳，返回 `NO_EMPTY_NETWORK`，可用 `export/import` 手工添加。写入后编译并与基线比较；有新增错误就重新导入原 XML 回滚。
+
+`export`/`import` 面向整块原生 XML：`import` 的顶层文档只能是 TIA 导出的单个 LAD 块，名称必须与 `block` 一致，并含 `FlgNet`。它可保留/复制插件未细分的 LAD 图元（inspect 以 `otherPartCount` 提示未识别数量），但不做工艺正确性验证；建议先导出可靠模板，只做受控的小改动。导出文件含工程代码片段，请按项目数据等级保存。
+
+`inspect`/`add_*` 的细粒度支持限于 `FlgNet` 标准 LAD 网络内已支持对象；不修改 SCL/STL/FBD，不创建变量，不对任意指令做重写；触点/线圈带分支时只做文档化的增改。若修改前后存在原有错误，仅**新增错误**会使本次操作回滚。SCL 内容由 `tia_project action=import_scl` 处理，不能用它替换 LAD 主程序。
 
 ### `tia_hmi`
 
@@ -74,7 +84,7 @@ Common-languages: Classic 和 Unified 的按钮状态文本名可能是 TextOff/
 
 1. 修改前导出并保存原 XML；运行基线编译，记录已有错误。
 2. 保存修改 XML，`Import(Override)` 导入。
-3. **PLC（LAD）**：编译指定 PLC；**Classic HMI**：编译对应 HMI 软件。若相对基线出现新增错误，重新导入原 XML 回滚并再次编译，返回 `COMPILE_REGRESSION`、`rolledBack:true`、`baselineErrorCount`、`afterErrorCount`/`newErrors`、`rollbackCompile`。
+3. **PLC（LAD 或 SCL 块）**：编译指定 PLC；**Classic HMI**：编译对应 HMI 软件。若相对基线出现新增错误，重新导入原 XML（SCL 新建块则删除、替换块则重新导入原块备份）回滚并再次编译，返回 `COMPILE_REGRESSION`、`rolledBack:true`、`baselineErrorCount`、`afterErrorCount`/`newErrors`、`rollbackCompile`。PLC 编译消息已过滤全块汇总伪节点和 `Compiling finished` 文本，只统计真实诊断。
 4. 若没有新增错误（允许基线中已存在错误），标记内存为已修改，返回 `applied:true`、`verification`、原 XML `backup`、`modifiedXml`、`saved:false`。
 5. **Unified HMI**：能写、能读回，但本机/当前 TIA V20 未提供公开的 HMI 编译提供程序，返回 `verification.compileSkipped:true`；不会编译或在线运行。必须自行用 TIA 编译并验证。
 6. 导入或编译抛异常时尽量重新导入原文件，错误里会指出回滚导入是否成功；这时应停止连续写入，先读取状态/日志并由项目备份恢复。
@@ -84,6 +94,24 @@ Common-languages: Classic 和 Unified 的按钮状态文本名可能是 TextOff/
 ## 本机实机验证（2026-12-17）
 
 环境：Windows；TIA Portal V20（20.0.4）；Openness V20；真实 TIA 无界面打开临时项目副本（未修改用户原项目）。
+
+### 0.2.0：SCL 导入、LAD 调用与原生 XML（临时副本）
+
+| 场景 | 结果 |
+| --- | --- |
+| `import_scl` 新建 FC | 成功生成 SCL FC、自动编译 0 错误、读回语言 SCL；需显式 `save` |
+| 无 `replace` 重复导入同名 FC | 返回 `SCL_BLOCK_EXISTS`，不修改已有块 |
+| `import_scl` 新建含未声明变量的 FC | 返回 `COMPILE_REGRESSION`，新错误数 1，回滚完整、失败新块已删除 |
+| `import_scl replace` 合法替换 | 成功，备份原块，新实现编译成功 |
+| `import_scl replace` 坏源码 | 新增错误 1，自动恢复原块备份并重编译成功，块内容/错误计数与基线一致 |
+| `import_scl` 尝试写入 `Main`/OB | 返回 `SCL_OB_UNSUPPORTED`；主程序仍是 LAD |
+| `tia_ladder inspect` 调用 | 返回 FC 名、BlockType FC、EN=powerrail、4 个管脚的 section/type/connection，无须解析 XML |
+| `tia_ladder export → import` | Main 原生 XML 导出/同 XML 覆盖导入成功，0 编译错误，语言保持 LAD |
+| `tia_ladder add_call` | 自动从 FC 接口生成原生 LAD 调用网络：网络 2 含 FC_ThreeColorLight，Enable 输入和 Red/Yellow/Green 输出全连接，EN=powerrail；PLC 编译 Success，0 error/0 warning |
+| `add_call` 结果读回与持久化 | 重开副本后 `inspect` 仍为 2 个网络、第二网络的调用/接线完整；再次编译 Success |
+| `add_call` 错误路径 | 缺绑定 `CALL_BINDINGS_MISSING`、未知管脚 `CALL_PIN_UNKNOWN`、非 FC `CALL_TARGET_TYPE`、bindings 类型错误 `CALL_BINDING_INVALID`，均未改变网络数 |
+
+本轮实现未修改用户原始项目，只使用临时副本；调用与 SCL 编译通过仅证明 Openness 接受生成的代码，未做 PLC 在线/设备运行验证。
 
 ### LAD（S7-1200 LAD 测试副本）
 

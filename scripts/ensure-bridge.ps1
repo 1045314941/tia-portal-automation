@@ -19,6 +19,21 @@ if ([string]::IsNullOrWhiteSpace($DataDir)) {
     $DataDir = Join-Path $env:LOCALAPPDATA "DshTiaAutomation"
 }
 
+# Task Scheduler can launch an S4U action only from an ASCII path. A workspace
+# such as D:\DSH工作区 makes Start-ScheduledTask return 0x80070001 even though
+# the executable and its whitelist are valid. Keep the built exe in the repo,
+# but copy it to the ASCII data directory before registering the task.
+$sourceExe = $exe
+$runtimeDir = Join-Path $DataDir "bin"
+$runtimeExe = Join-Path $runtimeDir "DshTiaBridge.exe"
+New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
+$sourceHash = (Get-FileHash -LiteralPath $sourceExe -Algorithm SHA256).Hash
+$runtimeHash = if (Test-Path -LiteralPath $runtimeExe) { (Get-FileHash -LiteralPath $runtimeExe -Algorithm SHA256).Hash } else { "" }
+if ($sourceHash -ne $runtimeHash) {
+    Copy-Item -LiteralPath $sourceExe -Destination $runtimeExe -Force
+}
+$exe = $runtimeExe
+
 # The bridge is deliberately hosted outside the DSH process. The TIA Openness
 # client must run under a token that belongs to the local "Siemens TIA Openness"
 # group. A scheduled task with an S4U token and Highest run level receives that
@@ -76,7 +91,7 @@ if ($null -ne $previous) {
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $quotable = '"' + ($DataDir -replace '"', '\"') + '"'
-$action = New-ScheduledTaskAction -Execute $exe -Argument "serve --port $Port --data $quotable" -WorkingDirectory $root
+$action = New-ScheduledTaskAction -Execute $exe -Argument "serve --port $Port --data $quotable" -WorkingDirectory (Split-Path -Parent $exe)
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -Hidden
 $task = Register-ScheduledTask -TaskName $taskName -Action $action -Principal $taskPrincipal -Settings $settings -Description "DSH TIA Portal automation bridge (local only)" -Force

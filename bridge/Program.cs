@@ -12,7 +12,7 @@ namespace DshTia
 {
     public static class Program
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         private static string _dataDir;
         private static string _token;
         private static int _port;
@@ -282,6 +282,7 @@ namespace DshTia
                     return J.Map("plc", plc.Name, "kind", plc.Kind, "compilation", TiaSession.Compile(plc.Software, true));
                 }
                 case "ladder": return LadderEditor.Handle(req);
+                case "scl": return SclEditor.Handle(req);
                 case "hmi": return HmiEditor.Handle(req);
                 default: throw new BridgeException("UNKNOWN_ACTION", "Unknown bridge action: " + action);
             }

@@ -1,8 +1,9 @@
 # 西门子 TIA Portal 自动化插件（DSH）
 
-在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目：
+在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目（当前版本 0.2.0）：
 
-- **LAD 梯形图**：查看网络和操作数；切换常开/常闭；替换操作数或常量；串入、并上普通触点（并联生成原生 OR 分支框）。
+- **LAD 梯形图**：查看网络、操作数及 FC 调用管脚；切换常开/常闭；替换操作数或常量；串入、并上普通触点（并联生成原生 OR 分支框）；**一步在主程序新增原生 FC 调用网络**；导出/导入完整原生 LAD XML。
+- **PLC 块导入**：`tia_project action=import_scl` 可用一份 SCL 源码创建/替换 FC、FB 或全局 DB，自动备份、编译并回滚新增错误；**OB 主程序块不允许由 SCL 生成/替换，仍用 `tia_ladder` 保持 LAD**。
 - **HMI 画面**：同时支持 **WinCC Classic** 与 **WinCC Unified**；查看画面与控件；修改按钮、文本域等已有控件的多语言文本和属性，以及画面属性。
 - **项目生命周期**：无界面打开 `.ap20` 副本、查看 PLC/块/HMI 概览、编译 PLC、保存、关闭。
 
@@ -65,6 +66,8 @@ Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Siemens\Automation\Openness\20.0\Whitel
 4. 修改；检查返回的 `applied`、`verification`、`rolledBack`。
 5. `tia_project action=save` 写入磁盘。可关闭重开再检查，最后 `close`。
 
+编写调用型程序的推荐顺序：`import_scl` 创建 FC/FB/DB → `tia_ladder action=inspect` 确认接口/现有网络 → `add_call` 在 LAD 主程序新建调用网络 → `inspect`/`compile` → `save`。
+
 ### 示例：梯形图
 
 ```json
@@ -80,6 +83,44 @@ Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Siemens\Automation\Openness\20.0\Whitel
 ```
 
 `uid` 只在所属网络内有效，先查看当前返回；导入后 TIA 可能重新编号，继续操作应重新 `inspect`，或使用写入结果里的 `afterUid/newContactUid`。`add_parallel_contact` 会在目标触点所在的一段上增加并联支路，并回连到分支汇合点；它不是插入一条全新的网络。
+
+#### 自动添加 FC 调用（`add_call`）
+
+`inspect` 的结果现在包含 `calls`（调用名、类型、EN 与各管脚连接），无须手猜 XML。`add_call` 会读取目标 FC 的真实接口，在块内下一个空 `CompileUnit` 网络壳中生成原生调用和接线，然后自动编译/回滚：
+
+```json
+{
+  "action": "add_call",
+  "block": "Main",
+  "callee": "FC_ThreeColorLight",
+  "bindings": [
+    {"pin": "Enable", "operand": "DB_ThreeColorLight.Enable"},
+    {"pin": "Red", "operand": "DB_ThreeColorLight.Red"},
+    {"pin": "Yellow", "operand": "DB_ThreeColorLight.Yellow"},
+    {"pin": "Green", "operand": "DB_ThreeColorLight.Green"}
+  ]
+}
+```
+
+调用网络的 EN 自动接 `powerrail`，每调用一次新增一个网络。`bindings` 必须恰好覆盖该 FC 的全部 `Input`/`Output` 管脚（`scope` 可设为 `LocalVariable`，默认 `GlobalVariable`）；目前仅支持 `Void` 返回、标量 `Input`/`Output` 的 FC，不接 `InOut` 或非 Void 返回值，调用 FB 或更复杂接口请用原生 XML `import`。如块中没有空的网络壳，会明确返回 `NO_EMPTY_NETWORK`。写入后应重新 `inspect` 并以返回的 `verification`/`applied` 为准。
+
+### 示例：导入 SCL 块（仅 FC/FB/全局 DB）
+
+`tia_project action=import_scl` 可传内联 `code`，或 UTF-8 `sourceFile`（建议绝对路径）；`sourceName` 是临时外部源名（ASCII）。源码可以包含多个 FC/FB/全局 DB 声明。
+
+```json
+{
+  "action": "import_scl",
+  "code": "FUNCTION \"FC_Example\" : Void\nVERSION : 0.1\nVAR_INPUT\n  Start : Bool;\nEND_VAR\nVAR_OUTPUT\n  Lamp : Bool;\nEND_VAR\nBEGIN\n  #Lamp := #Start;\nEND_FUNCTION"
+}
+```
+
+同名块已存在时须用 `replace: ["FC_Example"]` 显式允许替换；此时会先备份旧块，生成新块后编译，若出现新增错误或生成失败会删除新块/恢复备份并重编译，返回 `COMPILE_REGRESSION`、`rolledBack`、回滚结果。未给 `replace` 的已存在块返回 `SCL_BLOCK_EXISTS`。`ORGANIZATION_BLOCK`、`Main` 等主程序 OB 会以 `SCL_OB_UNSUPPORTED` 拒绝，修改 LAD 主程序请继续使用 `tia_ladder`。生成成功只是内存修改，仍须 `tia_project action=save`。
+
+#### 完整 LAD XML 导入/导出
+
+- `tia_ladder action=export`：把当前 LAD 块的完整原生 XML 写到 `outputPath`（省略时写桥数据目录），返回路径、字节数、块名和语言，便于备份、分析或复用模板。
+- `tia_ladder action=import`：用 `xmlFile` 导入单个 LAD 块并**替换当前块**。只接受单顶层 LAD 块、块名与 `block` 一致；自动备份、编译并与基线比较，新增错误会重新导入原 XML 回滚。它可携带 `inspect` 尚未细分的原生 LAD 图元，但不会验证你的工艺意图；应先用 `export` 取得可靠模板并小步检查。
 
 ### 示例：HMI
 
@@ -111,7 +152,7 @@ Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Siemens\Automation\Openness\20.0\Whitel
 
 ### 编译、回滚与持久化
 
-- **LAD 和 Classic HMI**：每次成功导入修改后自动编译对应软件，并与修改前基线比较。若出现**新增错误**，插件会重新导入原 XML 回滚，返回 `COMPILE_REGRESSION` 和 `rolledBack: true`；原有错误不会被当成这次修改引入的错误。
+- **LAD、SCL 块和 Classic HMI**：每次成功导入/生成修改后自动编译对应软件，并与修改前基线比较。诊断只统计真实编译错误的叶子节点，不把 `Compiling finished` 汇总行算作错误。若出现**新增错误**，插件会恢复原块/回滚新建块并重新编译，返回 `COMPILE_REGRESSION` 和 `rolledBack: true`；原有错误不会被当成这次修改引入的错误。`tia_project action=compile` 也返回递归后的 `errorCount/warningCount`。
 - **Unified HMI**：当前 TIA V20 的该控件未公开 HMI 编译提供程序，修改成功只能是导入和读回成功。结果含 `verification.compileSkipped: true`，**不会自动编译**；请在 TIA 中打开副本并实际编译，再按需要在线运行验证。
 - `verification` 报告 `state/errorCount/warningCount`、基线错误数、新错误数与警告样例；`save` 返回实际路径；`close save=false` 丢弃未保存修改，`save=true` 先保存再关闭。
 - 每次写入在 `%LOCALAPPDATA%\DshTiaAutomation\backups` 保留原/修改后的 XML 诊断副本。这**不是**完整项目备份，也不替代版本控制。
@@ -129,7 +170,8 @@ Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Siemens\Automation\Openness\20.0\Whitel
 详细设计、实测矩阵和已知限制见 [docs/DETAIL.md](docs/DETAIL.md)。核心边界：
 
 - 仅 TIA Portal V20 路径与 `Siemens.Engineering.dll`/`Siemens.Engineering.Hmi.dll` V20。未测试 V19/V21。
-- LAD 仅支持已存在网络中的标准梯形图触点/线圈（普通、取反、赋值/置位/复位线圈等 inspect 能识别的标量图元）；不写 SCL/STL，不生成任意指令、不新建网络。`set_operand` 只改操作数引用，不改 PLC 变量表或重命名变量；新名须保持原层级/数组维度。
+- LAD 的细粒度编辑只处理 `inspect` 能识别的既有网络中的标量触点/线圈（普通、取反、赋值/置位/复位线圈等）。`add_call` 只新增“EN 接 powerrail、Void 标量 Input/Output FC”的调用网络；不支持 InOut、非 Void 返回值、FB 多实例调用或任意复杂指令。`export/import` 可复制/替换任意合法 LAD 原生 XML，但写前应自行核对模板。`set_operand` 只改操作数引用，不改 PLC 变量表或重命名变量；新名须保持原层级/数组维度。
+- `import_scl` 仅创建/替换 FC、FB 或全局 DB，拒绝 OB；支持 SCL 编译器接受的常见新/旧语法由 TIA 自身决定。原始源文件、备份、诊断与导入结果在 `%LOCALAPPDATA%\DshTiaAutomation`；不要用它覆盖 LAD 的 `Main`。SCL 块与 LAD 调用均可能依赖正确的变量/DB 类型，编译成功不等于工艺正确。
 - HMI 只编辑已有的一层 `ScreenItems` 中可由公共属性访问的控件；混合框架、深层嵌套自定义控件、脚本/变量连接创建等不在范围内。
 - HMI 的实际 PLC 联动、通信掉线、运行时行为、OB/安全程序、HMI 仿真无法由本插件单独验证；自动编译通过不等于设备安全验收。
 

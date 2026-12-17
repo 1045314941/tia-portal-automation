@@ -1,9 +1,9 @@
 {
   "name": "dsh-tia-portal-automation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Siemens TIA Portal V20 ladder and HMI automation tools for DeepSeek Harness, backed by the TIA Openness API.",
+  "description": "Siemens TIA Portal V20 automation for DeepSeek Harness: SCL block import, native ladder FC calls, ladder XML round-trip, diagnostics rollback and HMI editing via Openness.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

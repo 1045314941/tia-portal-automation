@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -50,6 +51,8 @@ namespace DshTia
                 }
             }
             XDocument doc = XDocument.Load(originalPath, LoadOptions.PreserveWhitespace);
+            if (op == "export") return ExportXml(blockRef, originalPath, req);
+            if (op == "import") return ImportXml(plc, blockRef, originalPath, work, req);
             List<Net> nets = GetNets(doc);
             string metaText = J.Str(req, "kind", "");
             if (op == "inspect") return Inspect(blockRef, nets, req);
@@ -73,8 +76,61 @@ namespace DshTia
                 var details = AddContact(nets, req, op == "add_parallel_contact");
                 return Apply(plc, blockRef, doc, originalPath, work, op, details);
             }
+            if (op == "add_call")
+            {
+                var details = AddCall(plc, blockRef, doc, nets, req);
+                return Apply(plc, blockRef, doc, originalPath, work, op, details);
+            }
             throw new BridgeException("UNKNOWN_OPERATION", "Unknown ladder operation: " + op +
-                ". Supported: inspect, set_contact_negated, set_coil_negated, set_operand, set_constant, add_series_contact, add_parallel_contact.");
+                ". Supported: inspect, export, import, add_call, set_contact_negated, set_coil_negated, set_operand, set_constant, add_series_contact, add_parallel_contact.");
+        }
+
+        private static object ExportXml(PlcBlockRef blockRef, string originalPath, Dictionary<string, object> req)
+        {
+            string output = J.Str(req, "outputPath", "");
+            if (string.IsNullOrWhiteSpace(output))
+            {
+                string name = TiaSession.SafeFileName(blockRef.Name) + "-" +
+                    DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".xml";
+                output = Path.Combine(TiaSession.DataDir, "export", name);
+            }
+            else
+            {
+                output = TiaSession.ExpandPath(output);
+            }
+            string parent = Path.GetDirectoryName(output);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            File.Copy(originalPath, output, true);
+            return J.Map("block", blockRef.Path, "language", blockRef.Block.ProgrammingLanguage.ToString(),
+                "xmlFile", output, "bytes", new FileInfo(output).Length,
+                "note", "Native TIA Portal SIMATIC ML export for inspection or backup. Use action=import with careful review; a normal ladder edit is safer through the other actions.");
+        }
+
+        private static object ImportXml(TiaTarget plc, PlcBlockRef blockRef, string originalPath, string work, Dictionary<string, object> req)
+        {
+            string input = J.Str(req, "xmlFile", "");
+            if (string.IsNullOrWhiteSpace(input))
+                throw new BridgeException("XML_FILE_REQUIRED", "xmlFile is required for import. Export a backup first and edit the native SIMATIC ML ladder XML.");
+            string full = TiaSession.ExpandPath(input);
+            if (!File.Exists(full)) throw new BridgeException("XML_FILE_NOT_FOUND", "Ladder XML file was not found: " + full);
+            XDocument incoming;
+            try { incoming = XDocument.Load(full, LoadOptions.PreserveWhitespace); }
+            catch (Exception ex) { throw new BridgeException("XML_INVALID", "Cannot parse ladder XML: " + ex.Message, ex.ToString()); }
+            var blocks = incoming.Root.Elements().Where(e => e.Name.LocalName.StartsWith("SW.Blocks.", StringComparison.Ordinal)).ToList();
+            if (blocks.Count != 1)
+                throw new BridgeException("XML_BLOCK_COUNT", "The file must contain exactly one top-level PLC block (the native single-block export shape); found " + blocks.Count + ".");
+            XElement attr = Child(blocks[0], "AttributeList");
+            string name = attr == null ? null : (Child(attr, "Name") == null ? null : Child(attr, "Name").Value);
+            string lang = attr == null ? null : (Child(attr, "ProgrammingLanguage") == null ? null : Child(attr, "ProgrammingLanguage").Value);
+            if (!TiaSession.Eq(name, blockRef.Name))
+                throw new BridgeException("XML_BLOCK_MISMATCH", "The XML describes block '" + name + "' but the target is '" + blockRef.Name + "'. To create another block, use another supported operation; import only replaces the named target.");
+            if (!TiaSession.Eq(lang, "LAD"))
+                throw new BridgeException("XML_NOT_LADDER", "The XML block language is '" + lang + "'; import accepts native LAD XML only.");
+            var nets = incoming.Descendants().Where(e => e.Name.LocalName == "FlgNet").ToList();
+            if (nets.Count == 0)
+                throw new BridgeException("XML_EMPTY_LADDER", "The XML contains no non-empty ladder network. Editing an empty network is not supported by import.");
+            return Apply(plc, blockRef, incoming, originalPath, work, "import",
+                J.Map("xmlFile", full, "bytes", new FileInfo(full).Length, "networkCount", nets.Count));
         }
 
         private static List<Net> GetNets(XDocument doc)
@@ -190,6 +246,26 @@ namespace DshTia
             return null;
         }
 
+        private static object PinConnection(Net n, string uid, string pin, Dictionary<string, XElement> accesses)
+        {
+            XElement w = WireWithNameCon(n, uid, pin);
+            if (w == null) return null;
+            if (Kids(w, "Powerrail").Any()) return "powerrail";
+            if (Kids(w, "OpenCon").Any()) return null;
+            XElement ic = Kids(w, "IdentCon").FirstOrDefault();
+            if (ic != null)
+            {
+                string au = Attr(ic, "UId");
+                XElement a;
+                if (au != null && accesses.TryGetValue(au, out a)) return AccessDisplay(a);
+                return null;
+            }
+            // Other connection kinds (for example a box output) are reported by
+            // their XML element name instead of being silently shown as unconnected.
+            XElement other = w.Elements().FirstOrDefault(e => e.Name.LocalName != "NameCon");
+            return other == null ? null : "other:" + other.Name.LocalName;
+        }
+
         private static bool IsNegated(XElement part)
         {
             return part.Elements().Any(e => e.Name.LocalName == "Negated" && Attr(e, "Name") == "operand");
@@ -217,9 +293,11 @@ namespace DshTia
                 var acc = AccessMap(n);
                 var contacts = new List<object>();
                 var coils = new List<object>();
-                int contactIndex = 0, coilIndex = 0, otherIndex = 0;
+                var calls = new List<object>();
+                int contactIndex = 0, coilIndex = 0, callIndex = 0, otherIndex = 0;
                 foreach (XElement p in n.Parts.Elements())
                 {
+                    if (p.Name.LocalName == "Access") continue;
                     if (IsContact(p))
                     {
                         contactIndex++;
@@ -230,9 +308,30 @@ namespace DshTia
                         coilIndex++;
                         coils.Add(J.Map("index", coilIndex, "uid", Attr(p, "UId"), "kind", Attr(p, "Name"), "operand", PinOperand(n, Attr(p, "UId"), "operand", acc), "negated", IsNegated(p)));
                     }
+                    else if (p.Name.LocalName == "Call")
+                    {
+                        callIndex++;
+                        XElement ci = Child(p, "CallInfo");
+                        string callUid = Attr(p, "UId");
+                        var pins = new List<object>();
+                        if (ci != null)
+                        {
+                            foreach (XElement param in Kids(ci, "Parameter"))
+                            {
+                                string pin = Attr(param, "Name");
+                                pins.Add(J.Map("name", pin, "section", Attr(param, "Section"), "type", Attr(param, "Type"),
+                                    "connection", PinConnection(n, callUid, pin, acc)));
+                            }
+                        }
+                        calls.Add(J.Map("index", callIndex, "uid", callUid,
+                            "name", ci == null ? null : Attr(ci, "Name"),
+                            "blockType", ci == null ? null : Attr(ci, "BlockType"),
+                            "en", PinConnection(n, callUid, "en", acc), "pins", pins));
+                    }
                     else otherIndex++;
                 }
-                var network = J.Map("network", n.Number, "contacts", contacts, "coils", coils, "otherPartCount", otherIndex);
+                var network = J.Map("network", n.Number, "contacts", contacts, "coils", coils, "calls", calls,
+                    "otherPartCount", otherIndex, "accessCount", acc.Count);
                 if (which == n.Number)
                 {
                     network["accesses"] = n.Parts.Elements().Where(p => p.Name.LocalName == "Access").Select(p => J.Map("uid", Attr(p, "UId"), "display", AccessDisplay(p))).ToList();
@@ -243,7 +342,7 @@ namespace DshTia
             var block = J.Map("name", blockRef.Name, "path", blockRef.Path, "networkCount", nets.Count,
                 "languages", blockRef.Block.ProgrammingLanguage.ToString());
             return J.Map("block", block, "networks", output,
-                "note", "Indexes and uids are scoped to this network. Call inspect with network=N to include access lists. Nothing was modified.");
+                "note", "Indexes and uids are scoped to this network. Calls include their block type, en, and each pin's section/type/connection, so a ladder call can be verified without parsing XML. Call inspect with network=N to include access lists. Nothing was modified.");
         }
 
         private static Net GetNet(List<Net> nets, int number)
@@ -519,6 +618,150 @@ namespace DshTia
             // compiler use identical UIds.
             var uidMap = CanonicalizeUids(n);
             return J.Map("network", n.Number, "afterUid", uidMap[targetUid], "newContactUid", uidMap[partUid], "operand", operand, "scope", scope, "parallel", parallel, "negated", J.Bool(req, "negated", false), "changed", true);
+        }
+
+        private static object AddCall(TiaTarget plc, PlcBlockRef blockRef, XDocument doc, List<Net> nets, Dictionary<string, object> req)
+        {
+            string callee = J.Str(req, "callee", "").Trim();
+            if (callee.Length == 0)
+                throw new BridgeException("CALL_TARGET_REQUIRED", "callee is required for add_call. Pass the name of an existing FC.");
+            PlcSoftware software = (PlcSoftware)plc.Software;
+            PlcBlockRef calleeRef = TiaSession.FindPlcBlock(software, callee);
+            string targetDir = (string)TiaSession.NewWorkDir("callee-" + TiaSession.SafeFileName(calleeRef.Name));
+            string targetPath = Path.Combine(targetDir, "callee.xml");
+            calleeRef.Block.Export(new FileInfo(targetPath), ExportOptions.WithDefaults);
+            XDocument targetDoc = XDocument.Load(targetPath, LoadOptions.PreserveWhitespace);
+            XElement calleeRoot = targetDoc.Root.Elements().FirstOrDefault(e => e.Name.LocalName.StartsWith("SW.Blocks.", StringComparison.Ordinal));
+            if (calleeRoot == null || calleeRoot.Name.LocalName != "SW.Blocks.FC")
+                throw new BridgeException("CALL_TARGET_TYPE", "add_call currently creates calls to an existing FC only. '" + calleeRef.Path + "' is " + (calleeRoot == null ? "not a PLC block" : calleeRoot.Name.LocalName) + ". For an FB, export/import a reviewed LAD XML or use TIA Portal.");
+
+            XElement sections = targetDoc.Descendants().FirstOrDefault(e => e.Name.LocalName == "Sections");
+            if (sections == null)
+                throw new BridgeException("CALL_INTERFACE_MISSING", "The target FC export has no interface sections, so its call pins cannot be determined safely.");
+            var callable = new List<Dictionary<string, string>>();
+            var paramByName = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (XElement section in Kids(sections, "Section"))
+            {
+                string sectionName = Attr(section, "Name") ?? "";
+                var members = Kids(section, "Member").ToList();
+                if (sectionName.Equals("InOut", StringComparison.OrdinalIgnoreCase) && members.Count > 0)
+                    throw new BridgeException("CALL_INOUT_UNSUPPORTED", "add_call does not yet wire InOut parameters. Bind simple Input/Output FC parameters, or edit the native LAD XML.");
+                if (sectionName.Equals("Return", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (XElement m in members)
+                        if (!TiaSession.Eq(Attr(m, "Datatype"), "Void"))
+                            throw new BridgeException("CALL_RETURN_UNSUPPORTED", "add_call currently supports FC with a Void return only. This FC returns " + Attr(m, "Datatype") + "; call it through reviewed LAD XML.");
+                }
+                if (!sectionName.Equals("Input", StringComparison.OrdinalIgnoreCase) &&
+                    !sectionName.Equals("Output", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (XElement m in members)
+                {
+                    string name = Attr(m, "Name") ?? "";
+                    string type = Attr(m, "Datatype") ?? "";
+                    if (name.Length == 0 || type.Length == 0)
+                        throw new BridgeException("CALL_INTERFACE_UNSUPPORTED", "The FC contains an unnamed or untyped parameter in its " + sectionName + " section.");
+                    if (m.Elements().Any() || name.IndexOf('.') >= 0)
+                        throw new BridgeException("CALL_INTERFACE_UNSUPPORTED", "add_call only supports scalar FC pins. Pin '" + name + "' (" + type + ") is structured or composite; use reviewed LAD XML for that FC.");
+                    if (paramByName.ContainsKey(name))
+                        throw new BridgeException("CALL_INTERFACE_DUPLICATE", "The FC interface has duplicate pin name '" + name + "'.");
+                    var p = new Dictionary<string, string> { { "name", name }, { "section", sectionName }, { "type", type } };
+                    callable.Add(p);
+                    paramByName[name] = p;
+                }
+            }
+
+            var boundByPin = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            object raw = J.Get(req, "bindings");
+            if (raw != null && !(raw is string) && raw is IEnumerable)
+            {
+                foreach (object item in (IEnumerable)raw)
+                {
+                    Dictionary<string, object> b = J.Obj(item);
+                    if (b == null)
+                        throw new BridgeException("CALL_BINDING_INVALID", "Each bindings entry must be an object: {pin, operand, scope?}.");
+                    string pin = J.Str(b, "pin", "").Trim();
+                    string operand = J.Str(b, "operand", "").Trim();
+                    string scope = J.Str(b, "scope", "GlobalVariable").Trim();
+                    if (pin.Length == 0 || operand.Length == 0)
+                        throw new BridgeException("CALL_BINDING_INVALID", "Each bindings entry needs a non-empty pin and operand.");
+                    if (!paramByName.ContainsKey(pin))
+                        throw new BridgeException("CALL_PIN_UNKNOWN", "Pin '" + pin + "' does not exist on FC '" + calleeRef.Name + "'. Available pins: " + string.Join(", ", callable.Select(p => p["name"]).ToArray()) + ".");
+                    if (boundByPin.ContainsKey(pin))
+                        throw new BridgeException("CALL_BINDING_DUPLICATE", "Pin '" + pin + "' is bound more than once.");
+                    if (scope != "GlobalVariable" && scope != "LocalVariable")
+                        throw new BridgeException("INVALID_SCOPE", "scope must be GlobalVariable or LocalVariable.");
+                    boundByPin[pin] = new Dictionary<string, string> { { "pin", pin }, { "operand", StripScope(operand) }, { "scope", scope } };
+                }
+            }
+            else if (raw != null)
+            {
+                throw new BridgeException("CALL_BINDING_INVALID", "bindings must be an array of {pin, operand, scope?} objects.");
+            }
+            var missing = callable.Where(p => !boundByPin.ContainsKey(p["name"])).Select(p => p["name"]).ToList();
+            if (missing.Count > 0)
+                throw new BridgeException("CALL_BINDINGS_MISSING", "Every Input and Output pin must be wired exactly once. Missing binding(s): " + string.Join(", ", missing.ToArray()) + ". Use tia_ladder inspect on a call to see pin names.");
+
+            // Pick the first unused ladder network and fill its NetworkSource. A
+            // typical Main from TIA exports has spare empty CompileUnits after the
+            // populated rungs. Reusing that native shell preserves IDs, comments,
+            // language and title metadata that the Openness API does not expose.
+            var units = doc.Descendants().Where(e => e.Name.LocalName == "SW.Blocks.CompileUnit").ToList();
+            XElement emptyUnit = units.FirstOrDefault(u => !u.Descendants().Any(e => e.Name.LocalName == "FlgNet"));
+            if (emptyUnit == null)
+                throw new BridgeException("NO_EMPTY_NETWORK", "This LAD block has no unused empty network shell. Use action=export/import to add a validated network to the native XML.");
+            XElement attr = Child(emptyUnit, "AttributeList");
+            XElement source = attr == null ? null : Child(attr, "NetworkSource");
+            if (source == null)
+                throw new BridgeException("NO_EMPTY_NETWORK", "The available empty CompileUnit has no NetworkSource element.");
+            int before = units.TakeWhile(u => u != emptyUnit).SelectMany(u => u.DescendantsAndSelf()).Count(e => e.Name.LocalName == "FlgNet");
+            int networkNumber = before + 1;
+            XNamespace ns = nets[0].Ns;
+            XElement flg = new XElement(ns + "FlgNet");
+            XElement parts = new XElement(ns + "Parts");
+            XElement wires = new XElement(ns + "Wires");
+            flg.Add(parts); flg.Add(wires);
+
+            int nextUid = 21;
+            var accessByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+            var accessByPin = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Dictionary<string, string> p in callable)
+            {
+                Dictionary<string, string> b = boundByPin[p["name"]];
+                string key = b["scope"] + "|" + b["operand"].ToUpperInvariant();
+                string uid;
+                if (!accessByKey.TryGetValue(key, out uid))
+                {
+                    uid = (nextUid++).ToString(CultureInfo.InvariantCulture);
+                    accessByKey[key] = uid;
+                    parts.Add(MakeAccess(nets, new Net { Ns = ns }, b["scope"], b["operand"], uid));
+                }
+                accessByPin[p["name"]] = uid;
+            }
+            string callUid = (nextUid++).ToString(CultureInfo.InvariantCulture);
+            XElement callInfo = new XElement(ns + "CallInfo", new XAttribute("Name", calleeRef.Name), new XAttribute("BlockType", "FC"));
+            foreach (Dictionary<string, string> p in callable)
+                callInfo.Add(new XElement(ns + "Parameter", new XAttribute("Name", p["name"]), new XAttribute("Section", p["section"]), new XAttribute("Type", p["type"])));
+            parts.Add(new XElement(ns + "Call", new XAttribute("UId", callUid), callInfo));
+            wires.Add(new XElement(ns + "Wire", new XAttribute("UId", (nextUid++).ToString(CultureInfo.InvariantCulture)),
+                new XElement(ns + "Powerrail"), new XElement(ns + "NameCon", new XAttribute("UId", callUid), new XAttribute("Name", "en"))));
+            var pinReport = new List<object>();
+            foreach (Dictionary<string, string> p in callable)
+            {
+                Dictionary<string, string> b = boundByPin[p["name"]];
+                string uid = (nextUid++).ToString(CultureInfo.InvariantCulture);
+                XElement nameCon = new XElement(ns + "NameCon", new XAttribute("UId", callUid), new XAttribute("Name", p["name"]));
+                XElement identCon = new XElement(ns + "IdentCon", new XAttribute("UId", accessByPin[p["name"]]));
+                XElement wire = new XElement(ns + "Wire", new XAttribute("UId", uid));
+                if (p["section"].Equals("Input", StringComparison.OrdinalIgnoreCase)) { wire.Add(identCon); wire.Add(nameCon); }
+                else { wire.Add(nameCon); wire.Add(identCon); }
+                wires.Add(wire);
+                pinReport.Add(J.Map("pin", p["name"], "section", p["section"], "type", p["type"],
+                    "connection", (b["scope"] == "LocalVariable" ? "local:" : "global:") + b["operand"]));
+            }
+            source.Add(flg);
+            return J.Map("added", true, "network", networkNumber, "callee", calleeRef.Path, "calleeLanguage", calleeRef.Block.ProgrammingLanguage.ToString(),
+                "callUid", callUid, "en", "powerrail", "pins", pinReport,
+                "note", "Added a new ladder rung with an always-enabled FC call. Compile/rollback checks run before this result is returned; inspect the block again before further uid-based edits.");
         }
 
         private static object Apply(TiaTarget plc, PlcBlockRef blockRef, XDocument doc, string originalPath, string work, string op, object details)

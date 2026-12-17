@@ -328,20 +328,43 @@ namespace DshTia
             int warningCount = result.WarningCount;
             var errors = new List<object>();
             var warnings = new List<object>();
-            foreach (CompilerResultMessage msg in result.Messages)
-            {
-                string state = msg.State.ToString();
-                if (!state.Equals("Error", StringComparison.OrdinalIgnoreCase) && !state.Equals("Warning", StringComparison.OrdinalIgnoreCase)) continue;
-                string path = "";
-                try { path = msg.Path ?? ""; } catch { }
-                string desc = "";
-                try { desc = msg.Description ?? ""; } catch { }
-                var item = J.Map("state", state, "path", path, "description", desc);
-                if (state.Equals("Error", StringComparison.OrdinalIgnoreCase)) errors.Add(item);
-                else warnings.Add(item);
-            }
+            CollectCompilerMessages(result.Messages, errors, warnings, 0);
             return J.Map("state", result.State.ToString(), "errorCount", errorCount, "warningCount", warningCount,
                 "errors", errors, "warnings", warnings.Take(50).ToList(), "warningsTruncated", warnings.Count > 50);
+        }
+
+        private static void CollectCompilerMessages(IEnumerable<CompilerResultMessage> messages,
+            List<object> errors, List<object> warnings, int depth)
+        {
+            // TIA Portal returns the useful diagnostic text in child CompilerResultMessage
+            // collections (often several levels down). Enumerating only result.Messages
+            // reports errorCount > 0 with an empty errors array and breaks rollback checks.
+            if (messages == null || depth > 12) return;
+            foreach (CompilerResultMessage msg in messages)
+            {
+                string state = "";
+                try { state = msg.State.ToString(); } catch { }
+                if (state.Equals("Error", StringComparison.OrdinalIgnoreCase) ||
+                    state.Equals("Warning", StringComparison.OrdinalIgnoreCase))
+                {
+                    string path = "";
+                    try { path = msg.Path ?? ""; } catch { }
+                    string desc = "";
+                    try { desc = msg.Description ?? ""; } catch { }
+                    // TIA also marks the hierarchy nodes (PLC / group / block) with
+                    // State=Error and appends a synthetic "Compiling finished" line.
+                    // Only leaf messages with actual text are useful diagnostics;
+                    // counting the ancestors here makes one real error look like 5+.
+                    if (!string.IsNullOrWhiteSpace(desc) &&
+                        !desc.StartsWith("Compiling finished", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var item = J.Map("state", state, "path", path, "description", desc);
+                        if (state.Equals("Error", StringComparison.OrdinalIgnoreCase)) errors.Add(item);
+                        else warnings.Add(item);
+                    }
+                }
+                try { CollectCompilerMessages(msg.Messages, errors, warnings, depth + 1); } catch { }
+            }
         }
 
         public static Dictionary<string, string> ErrorKeys(object compileSummary)

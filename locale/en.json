@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Siemens TIA Portal automation",
-    "description": "Inspect and edit TIA Portal V20 ladder logic and Classic or Unified HMI screens through the official Openness API. PLC and Classic HMI edits are compiled with rollback on new errors.",
+    "description": "Import SCL FC/FB/global DB blocks, add native ladder FC calls, inspect/edit ladder logic, round-trip ladder XML and edit Classic or Unified HMI screens through TIA Portal V20 Openness. Edits compile with rollback on new errors.",
     "detail": "docs/DETAIL.md"
   }
 }
