@@ -144,12 +144,12 @@ export function apply(ctx, config = {}) {
         description: 'add_call 的管脚连接数组，必须覆盖该 FC 的全部 Input 和 Output 管脚，例如 [{"pin":"Enable","operand":"DB_ThreeColorLight.Enable"}]。operand 为现有变量符号；scope 可省略（默认 GlobalVariable）或设为 LocalVariable。',
         items: {
           type: 'object',
+          additionalProperties: false,
           properties: {
-            pin: { type: 'string' },
-            operand: { type: 'string' },
+            pin: { type: 'string', required: true },
+            operand: { type: 'string', required: true },
             scope: { type: 'string', enum: ['GlobalVariable', 'LocalVariable'] },
           },
-          required: ['pin', 'operand'],
         },
       },
     },

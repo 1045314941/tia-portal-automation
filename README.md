@@ -1,6 +1,6 @@
 # 西门子 TIA Portal 自动化插件（DSH）
 
-在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目（当前版本 0.2.0）：
+在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目（当前版本 0.2.1）：
 
 - **LAD 梯形图**：查看网络、操作数及 FC 调用管脚；切换常开/常闭；替换操作数或常量；串入、并上普通触点（并联生成原生 OR 分支框）；**一步在主程序新增原生 FC 调用网络**；导出/导入完整原生 LAD XML。
 - **PLC 块导入**：`tia_project action=import_scl` 可用一份 SCL 源码创建/替换 FC、FB 或全局 DB，自动备份、编译并回滚新增错误；**OB 主程序块不允许由 SCL 生成/替换，仍用 `tia_ladder` 保持 LAD**。

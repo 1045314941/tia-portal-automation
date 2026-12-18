@@ -1,6 +1,6 @@
 # 设计、实测与限制
 
-版本：0.2.0（DSH 本地 bundle）  
+版本：0.2.1（DSH 本地 bundle）  
 实现基础：TIA Portal V20 官方 Openness API，不向 TIA 进程注入代码，不伪造项目数据库。
 
 ## 架构
@@ -112,6 +112,10 @@ Common-languages: Classic 和 Unified 的按钮状态文本名可能是 TextOff/
 | `add_call` 错误路径 | 缺绑定 `CALL_BINDINGS_MISSING`、未知管脚 `CALL_PIN_UNKNOWN`、非 FC `CALL_TARGET_TYPE`、bindings 类型错误 `CALL_BINDING_INVALID`，均未改变网络数 |
 
 本轮实现未修改用户原始项目，只使用临时副本；调用与 SCL 编译通过仅证明 Openness 接受生成的代码，未做 PLC 在线/设备运行验证。
+
+### 0.2.1：修复 DSH 工具 schema 注册
+
+DSH `0.3.0-rc.3` 的 `defineTool` 使用自定义值 schema DSL：对象属性必须在属性节点上用 `required: true` 标记，对象必须显式声明 `additionalProperties`，不支持 JSON Schema 的 `required: [...]` 数组写法。0.2.0 的 `tia_ladder.bindings.items` 使用了标准 JSON Schema 对象写法，导致插件启动时被拒绝注册（`unsupported JSON schema: parameters.bindings.items.required is not supported by the value schema DSL`）。0.2.1 改为 DSL 写法，保留 `pin`、`operand` 必填校验；已在 DSH 中重新启用并确认插件为 `active`，`tia_project status` 可正常连通 TIA 桥。
 
 ### LAD（S7-1200 LAD 测试副本）
 
