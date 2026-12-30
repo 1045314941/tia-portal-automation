@@ -1,6 +1,6 @@
 # 西门子 TIA Portal 自动化插件（DSH）
 
-在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目（当前版本 0.2.1）：
+在 DeepSeek Harness 中通过西门子官方 **TIA Portal Openness V20** 接口读取、修改并编译校验博途项目（当前版本 0.2.2）：
 
 - **LAD 梯形图**：查看网络、操作数及 FC 调用管脚；切换常开/常闭；替换操作数或常量；串入、并上普通触点（并联生成原生 OR 分支框）；**一步在主程序新增原生 FC 调用网络**；导出/导入完整原生 LAD XML。
 - **PLC 块导入**：`tia_project action=import_scl` 可用一份 SCL 源码创建/替换 FC、FB 或全局 DB，自动备份、编译并回滚新增错误；**OB 主程序块不允许由 SCL 生成/替换，仍用 `tia_ladder` 保持 LAD**。
@@ -15,13 +15,13 @@
 | --- | --- |
 | 操作系统 | Windows（Openness 与本地告警任务均为 Windows 能力） |
 | TIA Portal | V20，默认安装路径 `C:\Program Files\Siemens\Automation\Portal V20`；已实机验证 20.0.4 |
-| DeepSeek Harness | 支持本地 bundle 插件；Node.js ≥ 20 |
+| DeepSeek Harness | 支持本地 bundle 插件；已适配 `0.4.0-rc.2` 及兼容的 0.4.x；Node.js ≥ 20 |
 | 权限 | 首次注册桥任务、写入 Openness 白名单需管理员；日常项目中操作不需要再次同意权限提示 |
 | 网络 | 不访问外网。桥只监听 `127.0.0.1`，RPC 使用每个安装随机生成的本地令牌 |
 
 运行时依赖已随插件提供：`bin\DshTiaBridge.exe` 是无需 .NET SDK 运行的 .NET Framework 4.x 程序。系统没有 TIA V20 时，工具可加载，但 `status/open` 会明确报错。
 
-> 插件源码通过 `@deepseek-ai/dsh-tools` 的 `defineTool` 注册工具，因此 `package.json` 声明了对应的 `peerDependencies`。若把源码复制到别处后 DSH 报 `Cannot find package '@deepseek-ai/dsh-tools'`，请从本目录整体安装（不要只复制 `index.js`），安装后在插件管理中重新启用；需要 DSH `0.3.0-rc.3` 或兼容的 0.3.x。
+> 插件源码通过 `@deepseek-ai/dsh-tools` 的 `defineTool` 注册工具，因此 `package.json` 声明了对应的 `peerDependencies`。若把源码复制到别处后 DSH 报 `Cannot find package '@deepseek-ai/dsh-tools'`，请从本目录整体安装（不要只复制 `index.js`），安装后在插件管理中重新启用；需要 DSH `0.4.0-rc.2` 或兼容的 0.4.x。
 
 ## 安装与首次启动
 

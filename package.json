@@ -1,6 +1,6 @@
 {
   "name": "dsh-tia-portal-automation",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Siemens TIA Portal V20 automation for DeepSeek Harness: SCL block import, native ladder FC calls, ladder XML round-trip, diagnostics rollback and HMI editing via Openness.",
@@ -28,10 +28,10 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.4.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-tools": ">=0.4.0-rc.2 <0.5.0-0"
   },
   "license": "MIT"
 }

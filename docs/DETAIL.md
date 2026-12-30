@@ -1,6 +1,7 @@
 # 设计、实测与限制
 
-版本：0.2.1（DSH 本地 bundle）  
+版本：0.2.2（DSH 本地 bundle）
+
 实现基础：TIA Portal V20 官方 Openness API，不向 TIA 进程注入代码，不伪造项目数据库。
 
 ## 架构
@@ -117,6 +118,12 @@ Common-languages: Classic 和 Unified 的按钮状态文本名可能是 TextOff/
 
 DSH `0.3.0-rc.3` 的 `defineTool` 使用自定义值 schema DSL：对象属性必须在属性节点上用 `required: true` 标记，对象必须显式声明 `additionalProperties`，不支持 JSON Schema 的 `required: [...]` 数组写法。0.2.0 的 `tia_ladder.bindings.items` 使用了标准 JSON Schema 对象写法，导致插件启动时被拒绝注册（`unsupported JSON schema: parameters.bindings.items.required is not supported by the value schema DSL`）。0.2.1 改为 DSL 写法，保留 `pin`、`operand` 必填校验；已在 DSH 中重新启用并确认插件为 `active`，`tia_project status` 可正常连通 TIA 桥。
 
+### 0.2.2：适配 DSH 0.4.0-rc.2
+
+DSH `0.4.0-rc.2` 的 `defineTool` 继续使用同一套值 schema DSL，`index.js` 的三个工具定义无需改动。插件兼容范围按该版本更新：`engines.dsh` 为 `^0.4.0-rc.2`，`@deepseek-ai/dsh-tools` 的 `peerDependencies` 为 `>=0.4.0-rc.2 <0.5.0-0`。工具未声明 `host`，只在 DSH 本地执行主机注册，避免在远端执行会话中误操作本机 TIA Portal。
+
+已在运行中的 DSH `0.4.0-rc.2` 中验证：插件管理识别 `dsh-tia-portal-automation` 版本 `0.2.2` 且已启用；`tia_project`、`tia_ladder`、`tia_hmi` 三个工具正常注册，`tia_ladder.bindings.items` 仍保留 `pin`、`operand` 必填约束；通过 DSH 工具调用 `tia_project status` 成功返回桥版本 `0.2.0`（`connected: false`、`projectOpen: false`）。本次只验证插件加载、工具注册与桥连通，未打开或修改真实 TIA 项目。
+
 ### LAD（S7-1200 LAD 测试副本）
 
 | 场景 | 结果 |
@@ -164,7 +171,7 @@ DSH `0.3.0-rc.3` 的 `defineTool` 使用自定义值 schema DSL：对象属性�
 
 - `scripts/build-bridge.ps1` 使用 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 和 V20 的 `Siemens.Engineering.dll`、`Siemens.Engineering.Hmi.dll` 编译 C# 5 兼容源码；不需要 .NET SDK。
 - 正式 exe 仅在编译成功且无 `-KeepRunning` 时替换。修改 C# 后需重新运行 `ensure-bridge.ps1` 刷新白名单哈希/日期并重启 S4U 任务。
-- DSH 插件清单通过 `package.json` 的 `dsh.bundle.patch` 与 `cordis.patch.yml` 插入 `tia-portal-automation`；`locale/*.json` 是插件商店/详情页展示元数据。`engines.dsh` 为 `^0.3.0-rc.3`，`peerDependencies` 声明 `@deepseek-ai/dsh-tools`，以便本地链接的 bundle 从 DSH 安装目录解析 `defineTool`。`index.js` 只依赖该工具定义辅助函数、DSH 注入的 `tools` 服务和 Node.js 内置模块。
+- DSH 插件清单通过 `package.json` 的 `dsh.bundle.patch` 与 `cordis.patch.yml` 插入 `tia-portal-automation`；`locale/*.json` 是插件商店/详情页展示元数据。`engines.dsh` 为 `^0.4.0-rc.2`，`peerDependencies` 声明 `@deepseek-ai/dsh-tools`（`>=0.4.0-rc.2 <0.5.0-0`），以便本地链接的 bundle 从 DSH 安装目录解析 `defineTool`。`index.js` 只依赖该工具定义辅助函数、DSH 注入的 `tools` 服务和 Node.js 内置模块。
 - 当前项目没有自动化单元测试套件；上述实测使用本机临时副本与 `research` 脚本完成。后续建议把 XML 图元变换和属性类型转换抽成不依赖 TIA 进程的纯函数并加 fixture 测试。
 
 ## 安全与运行注意
